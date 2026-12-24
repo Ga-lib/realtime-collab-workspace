@@ -3,7 +3,7 @@ import { ChevronRight, MessageSquare, MoreHorizontal, Trash2, X } from "lucide-r
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import type { Anchor, Page } from "../../shared/model";
-import { memberNow, send, useCan, useWorkspace } from "../app/store";
+import { isUnconfirmed, memberNow, send, useCan, useWorkspace } from "../app/store";
 import { Discussion, type NewThread } from "../app/Discussion";
 import type { LinkStatus } from "../socket";
 import { DraftField, Menu, timeAgo } from "../ui/controls";
@@ -21,7 +21,7 @@ export function PageView({ page }: { page: Page }) {
   const workspaceId = useWorkspace((s) => s.id);
   const canEdit = useCan("edit") && !page.deletedAt;
   const [link, setLink] = useState<DocumentLink | null>(null);
-  const [synced, setSynced] = useState(false);
+  const [synced, setSynced] = useState(() => isUnconfirmed(page.id));
   const [status, setStatus] = useState<LinkStatus>("connecting");
   const [showComments, setShowComments] = useState(() => innerWidth > 1180);
   const [active, setActive] = useState<string | null>(null);
@@ -91,7 +91,7 @@ export function PageView({ page }: { page: Page }) {
           {link && synced ? (
             <Document link={link} canEdit={canEdit && status !== "too-large"} onOpenThread={open} onReady={setEditor} onComment={comment} />
           ) : (
-            <p className="quiet" role="status">{status === "offline" ? "No connection. This page opens as soon as you are back online." : "Opening the page…"}</p>
+            <p className="quiet" role="status">{status === "offline" ? "No connection, and this page was never opened on this device. It opens as soon as you are back online." : "Opening the page…"}</p>
           )}
           <p className="page-foot">
             Edited {timeAgo(page.updatedAt)}{synced && status === "offline" && ". You are offline. Keep writing: your edits merge when you reconnect."}

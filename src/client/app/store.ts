@@ -3,6 +3,7 @@ import type { Command } from "../../shared/commands";
 import type { Member, Presence, ServerMessage } from "../../shared/model";
 import { can, type Action, type Role } from "../../shared/roles";
 import { newId } from "../api";
+import { forget, keep, recall } from "../offline";
 import { Socket, type LinkStatus } from "../socket";
 import { toast } from "../ui/toast";
 import { applyChanges, emptyTables, predict, tablesFrom, type Tables } from "./changes";
@@ -43,7 +44,26 @@ function show(extra: Partial<WorkspaceState> = {}) {
   let tables = confirmed;
   for (const { command } of pending) tables = applyChanges(tables, predict(tables, command, you));
   useWorkspace.setState({ ...extra, tables, unsent: pending.length });
+  saving ??= setTimeout(save, 300);
 }
+
+/** What the browser keeps, so a workspace opens and accepts changes without a connection. */
+interface Kept extends Pick<WorkspaceState, "name" | "you" | "role"> {
+  tables: Tables;
+  pending: Pick<Pending, "cmdId" | "command">[];
+}
+
+let saving: ReturnType<typeof setTimeout> | undefined;
+
+function save() {
+  clearTimeout(saving);
+  saving = undefined;
+  const { ready, id, name, you, role } = useWorkspace.getState();
+  if (!ready) return;
+  const kept: Kept = { name, you, role, tables: confirmed, pending: pending.map(({ cmdId, command }) => ({ cmdId, command })) };
+  void keep(`workspace:${id}`, kept);
+}
+addEventListener("pagehide", () => saving && save());
 
 function settle(cmdId: string, ok: boolean) {
   const found = pending.find((p) => p.cmdId === cmdId);
@@ -96,13 +116,32 @@ export function openWorkspace(id: string): () => void {
   confirmed = emptyTables();
   pending = [];
   useWorkspace.setState(initial(id));
-  const opened = new Socket(`/workspaces/${id}/live`, {
-    message: (data) => receive(JSON.parse(data as string) as ServerMessage),
-    status: (status) => useWorkspace.setState({ status }),
+  let opened: Socket | null = null;
+  let left = false;
+  void recall<Kept>(`workspace:${id}`).then((kept) => {
+    if (left) return;
+    if (kept) {
+      confirmed = kept.tables;
+      pending = kept.pending.map((p) => ({ ...p, settle: () => {} }));
+      show({ ready: true, name: kept.name, you: kept.you, role: kept.role });
+    }
+    opened = new Socket(`/workspaces/${id}/live`, {
+      message: (data) => receive(JSON.parse(data as string) as ServerMessage),
+      status: (status) => {
+        useWorkspace.setState({ status });
+        if (status === "removed" || status === "deleted") {
+          clearTimeout(saving);
+          saving = undefined;
+          void forget(`workspace:${id}`);
+        }
+      },
+    });
+    socket = opened;
   });
-  socket = opened;
   return () => {
-    opened.close();
+    left = true;
+    if (saving) save();
+    opened?.close();
     if (socket === opened) socket = null;
   };
 }
@@ -115,6 +154,16 @@ export function send(command: Command): Promise<boolean> {
     transmit(cmdId, command);
     show();
   });
+}
+
+/** True for a page made on this device that the server has not confirmed yet. */
+export const isUnconfirmed = (pageId: string): boolean => pending.some((p) => p.command.type === "page.create" && p.command.id === pageId);
+
+/** Some things need the server's answer first. Says so and returns true when there is no connection. */
+export function needsConnection(): boolean {
+  if (useWorkspace.getState().status !== "offline") return false;
+  toast("You are offline. You can add a blank page now. This one needs a connection.");
+  return true;
 }
 
 export function goTo(at: string) {

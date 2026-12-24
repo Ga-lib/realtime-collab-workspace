@@ -5,6 +5,7 @@ import type { Me, Notification, WorkspaceSummary } from "../../shared/model";
 import { byPos, posAt } from "../../shared/order";
 import { TEMPLATE_INFO, TEMPLATES, type Template } from "../../shared/templates";
 import { api, ApiError, newId } from "../api";
+import { forgetEverything, keepApp, loadAccount as fetchAccount } from "../offline";
 import { BoardView } from "../boards/BoardView";
 import { PageView } from "../docs/PageView";
 import { Menu, timeAgo } from "../ui/controls";
@@ -12,7 +13,7 @@ import { Avatar, AvatarStack } from "../ui/people";
 import { SearchDialog } from "./SearchDialog";
 import { SettingsView } from "./SettingsView";
 import { Sidebar } from "./Sidebar";
-import { goTo, openWorkspace, send, useCan, useMember, useWorkspace } from "./store";
+import { goTo, needsConnection, openWorkspace, send, useCan, useMember, useWorkspace } from "./store";
 import { toast } from "../ui/toast";
 
 export interface Account {
@@ -33,7 +34,7 @@ export default function Workspace({ id }: { id: string }) {
 
   const loadAccount = async () => {
     try {
-      const loaded = await api.me();
+      const loaded = await fetchAccount();
       if (!loaded.workspaces.some((w) => w.id === id)) return setProblem("This workspace does not exist, or you are not a member.");
       setAccount(loaded);
     } catch (error) {
@@ -43,6 +44,7 @@ export default function Workspace({ id }: { id: string }) {
   };
 
   useEffect(() => void loadAccount(), [id]);
+  useEffect(keepApp, []);
   useEffect(() => (account ? openWorkspace(id) : undefined), [id, account !== null]);
 
   // Offline can also mean signed out or removed. Those need an answer, not another try.
@@ -51,7 +53,11 @@ export default function Workspace({ id }: { id: string }) {
     const check = () => {
       if (navigator.onLine) api.me().then(
         ({ workspaces }) => !workspaces.some((w) => w.id === id) && setProblem("You are no longer a member of this workspace."),
-        (error) => error instanceof ApiError && error.status === 401 && setProblem("You were logged out. Log in again to continue."),
+        (error) => {
+          if (!(error instanceof ApiError) || error.status !== 401) return;
+          void forgetEverything();
+          setProblem("You were logged out. Log in again to continue.");
+        },
       );
     };
     const timer = setInterval(check, 5000);
@@ -79,13 +85,6 @@ export default function Workspace({ id }: { id: string }) {
     return () => removeEventListener("keydown", key);
   }, []);
 
-  useEffect(() => {
-    if (unsent === 0) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    addEventListener("beforeunload", warn);
-    return () => removeEventListener("beforeunload", warn);
-  }, [unsent > 0]);
-
   if (problem) return <Ended title={problem} />;
   if (status === "removed") return <Ended title="You are no longer a member of this workspace." />;
   if (status === "deleted") return <Ended title="This workspace was deleted." />;
@@ -100,7 +99,7 @@ export default function Workspace({ id }: { id: string }) {
       <div className="main">
         <header className="topbar">
           <button type="button" className="icon-button nav-button" aria-label="Open navigation" onClick={() => setNavOpen(true)}><MenuIcon size={20} /></button>
-          {status !== "live" && (
+          {status === "offline" && (
             <p className="offline" role="status">
               <WifiOff size={15} aria-hidden /> Offline{unsent > 0 && `, ${unsent} ${unsent === 1 ? "change" : "changes"} waiting`}
             </p>
@@ -155,11 +154,14 @@ function Start() {
   if (!canEdit) return <p className="empty">Nothing here yet. Pages and boards appear here as soon as someone adds them.</p>;
 
   const page = async (template?: Template) => {
+    if (template && needsConnection()) return;
     const pageId = newId();
     const title = template ? TEMPLATE_INFO[template].title : "";
-    if (await send({ type: "page.create", id: pageId, parentId: null, title, pos: posAt([], 0), template })) navigate(`/w/${id}/p/${pageId}`);
+    const accepted = send({ type: "page.create", id: pageId, parentId: null, title, pos: posAt([], 0), template });
+    if (useWorkspace.getState().status === "offline" || (await accepted)) navigate(`/w/${id}/p/${pageId}`);
   };
   const board = async () => {
+    if (needsConnection()) return;
     const boardId = newId();
     const list = Object.values(boards).sort(byPos);
     if (await send({ type: "board.create", id: boardId, title: "Tasks", pos: posAt(list, list.length) })) navigate(`/w/${id}/b/${boardId}`);

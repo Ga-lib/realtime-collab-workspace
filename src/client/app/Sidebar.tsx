@@ -8,7 +8,7 @@ import { api, newId } from "../api";
 import { Menu } from "../ui/controls";
 import { AvatarStack, Mark } from "../ui/people";
 import { toast } from "../ui/toast";
-import { send, useCan, useWorkspace } from "./store";
+import { needsConnection, send, useCan, useWorkspace } from "./store";
 import type { Account } from "./Workspace";
 
 interface Props {
@@ -37,12 +37,17 @@ export function Sidebar({ account, onSearch, onClose }: Props) {
   const boardList = Object.values(boards).sort(byPos);
 
   const addPage = (parentId: string | null, template?: Template) => {
+    if (template && needsConnection()) return;
     const pageId = newId();
     const siblings = children.get(parentId) ?? [];
-    // Wait for the server before opening the page, because its live document needs the page to exist.
-    void send({ type: "page.create", id: pageId, parentId, title: template ? TEMPLATE_INFO[template].title : "", pos: posAt(siblings, siblings.length), template }).then((ok) => ok && navigate(`/w/${id}/p/${pageId}`));
+    const open = () => navigate(`/w/${id}/p/${pageId}`);
+    // Online, wait for the server, because the live document needs the page to exist.
+    const accepted = send({ type: "page.create", id: pageId, parentId, title: template ? TEMPLATE_INFO[template].title : "", pos: posAt(siblings, siblings.length), template });
+    if (useWorkspace.getState().status === "offline") open();
+    else void accepted.then((ok) => ok && open());
   };
   const addBoard = () => {
+    if (needsConnection()) return;
     const boardId = newId();
     void send({ type: "board.create", id: boardId, title: "New board", pos: posAt(boardList, boardList.length) }).then((ok) => ok && navigate(`/w/${id}/b/${boardId}`));
   };

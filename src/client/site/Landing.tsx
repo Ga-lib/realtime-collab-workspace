@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { can, ROLES, type Action } from "../../shared/roles";
 import { api } from "../api";
+import { loadAccount } from "../offline";
 import { Mark } from "../ui/people";
 import { toast } from "../ui/toast";
 
@@ -23,7 +24,7 @@ export function Landing() {
 
   useEffect(() => {
     document.title = "Boithok: write and plan together, live";
-    api.me().then(({ workspaces }) => setHome(workspaces[0]?.id ?? null), () => setHome(null));
+    loadAccount().then(({ workspaces }) => setHome(workspaces[0]?.id ?? null), () => setHome(null));
   }, []);
 
   const tryDemo = async () => {

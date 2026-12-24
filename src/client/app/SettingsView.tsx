@@ -4,9 +4,11 @@ import { useLocation } from "wouter";
 import type { Invite, Member } from "../../shared/model";
 import { ROLES, type Role } from "../../shared/roles";
 import { api } from "../api";
+import { forgetEverything } from "../offline";
 import { AccountForm } from "../site/AuthPage";
 import { Avatar } from "../ui/people";
 import { toast } from "../ui/toast";
+import { useConfig } from "../site/config";
 import { useCan, useWorkspace } from "./store";
 import type { Account } from "./Workspace";
 
@@ -76,6 +78,9 @@ function Invites() {
   const id = useWorkspace((s) => s.id);
   const [role, setRole] = useState<Role>("editor");
   const [invites, setInvites] = useState<Invite[]>([]);
+  const [sending, setSending] = useState(false);
+  const { email: canEmail } = useConfig();
+  const isGuest = useWorkspace((s) => s.tables.member[s.you]?.isGuest);
   useEffect(() => {
     api.invites(id).then((r) => setInvites(r.invites), (e: Error) => toast(e.message));
   }, [id]);
@@ -107,11 +112,28 @@ function Invites() {
         </select>
         <button type="submit" className="button">Create invite link</button>
       </form>
+      {canEmail && !isGuest && (
+        <form className="row" onSubmit={(e) => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          const email = String(new FormData(form).get("email"));
+          setSending(true);
+          void attempt(async () => {
+            const { invite } = await api.createInvite(id, role, email);
+            setInvites((list) => [invite, ...list]);
+            form.reset();
+            toast(`Invite sent to ${invite.email}.`);
+          }).then(() => setSending(false));
+        }}>
+          <label className="grow">Or send it by email <input name="email" type="email" maxLength={200} placeholder="name@example.com" required /></label>
+          <button type="submit" className="button quiet-button" disabled={sending}>{sending ? "Sending…" : "Send invite"}</button>
+        </form>
+      )}
       <ul className="invites">
         {invites.map((i) => (
           <li key={i.token}>
             <input readOnly aria-label={`Invite link for ${ROLE_NAMES[i.role]}`} value={address(i)} onFocus={(e) => e.target.select()} />
-            <small>{ROLE_NAMES[i.role]}, until {new Date(i.expiresAt).toLocaleDateString()}</small>
+            <small>{i.email && `Sent to ${i.email}. `}{ROLE_NAMES[i.role]}, until {new Date(i.expiresAt).toLocaleDateString()}</small>
             <button type="button" className="icon-button" aria-label="Copy link" title="Copy link" onClick={() => copy(i)}><Copy size={16} /></button>
             <button type="button" className="icon-button" aria-label="Turn off link" title="Turn off link" onClick={() => attempt(async () => {
               await api.deleteInvite(id, i.token);
@@ -164,7 +186,11 @@ function You({ account: { me }, onChanged }: { account: Account; onChanged: () =
         </label>
         <button type="button" className="button quiet-button" onClick={() => {
           if (me.isGuest && !confirm("Guests cannot log in again. If you log out now, you lose this workspace. Log out?")) return;
-          void attempt(api.logout).then((ok) => ok && navigate("/"));
+          void attempt(api.logout).then((ok) => {
+            if (!ok) return;
+            navigate("/");
+            void forgetEverything();
+          });
         }}>Log out</button>
       </div>
     </section>
@@ -201,7 +227,7 @@ function Security() {
         <form className="account-form" onSubmit={(e) => {
           e.preventDefault();
           const current = String(new FormData(e.currentTarget).get("current"));
-          void attempt(() => api.deleteAccount(current)).then((ok) => { if (ok) { toast("Your account is deleted."); navigate("/"); } });
+          void attempt(() => api.deleteAccount(current)).then((ok) => { if (ok) { void forgetEverything(); toast("Your account is deleted."); navigate("/"); } });
         }}>
           <p>This deletes your account and every workspace only you use. Your pages and comments in other people's workspaces stay, without your name. It cannot be undone.</p>
           <label>Current password <input name="current" type="password" autoComplete="current-password" required autoFocus /></label>

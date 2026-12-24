@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useLocation } from "wouter";
 import { api, ApiError } from "../api";
 import { Mark } from "../ui/people";
+import { useConfig } from "./config";
 
 type Mode = "login" | "signup" | "upgrade";
 const ACTION: Record<Mode, string> = { login: "Log in", signup: "Create account", upgrade: "Create account" };
@@ -48,13 +49,19 @@ export function AccountForm({ mode, initialName = "", onDone }: { mode: Mode; in
 
 export function AuthPage({ mode }: { mode: "login" | "signup" }) {
   const [, navigate] = useLocation();
+  const { email: canReset } = useConfig();
   return (
     <main className="centered">
       <Link href="/" className="brand"><Mark size={28} /> Boithok</Link>
       <h1>{ACTION[mode]}</h1>
       <AccountForm mode={mode} onDone={(id) => navigate(id ? `/w/${id}` : "/", { replace: true })} />
       {mode === "login"
-        ? <p>New here? <Link href="/signup">Create an account</Link></p>
+        ? (
+          <>
+            {canReset && <p><Link href="/forgot">Forgot your password?</Link></p>}
+            <p>New here? <Link href="/signup">Create an account</Link></p>
+          </>
+        )
         : <p>Already have an account? <Link href="/login">Log in</Link></p>}
     </main>
   );

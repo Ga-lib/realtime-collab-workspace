@@ -7,6 +7,7 @@ import { Link, Route, Switch } from "wouter";
 import { AuthPage } from "./site/AuthPage";
 import { JoinPage } from "./site/JoinPage";
 import { Landing } from "./site/Landing";
+import { ForgotPage, ResetPage } from "./site/ResetPages";
 import { Toasts } from "./ui/toast";
 
 const Workspace = lazy(() => import("./app/Workspace"));
@@ -22,6 +23,8 @@ createRoot(document.getElementById("root")!).render(
         <Route path="/signup">
           <AuthPage key="signup" mode="signup" />
         </Route>
+        <Route path="/forgot" component={ForgotPage} />
+        <Route path="/reset" component={ResetPage} />
         <Route path="/join/:token">{({ token }) => <JoinPage token={token} />}</Route>
         <Route path="/w/:id/*?">{({ id }) => <Workspace key={id} id={id} />}</Route>
         <Route>
