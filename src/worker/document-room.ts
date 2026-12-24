@@ -3,7 +3,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as sync from "y-protocols/sync";
 import * as Y from "yjs";
-import { CLOSE_DELETED, CLOSE_REMOVED } from "../shared/model";
+import { CLOSE_DELETED, CLOSE_REMOVED, CLOSE_TOO_LARGE, type PageVersion } from "../shared/model";
 import { DOC_AWARENESS, DOC_FIELD, DOC_GONE, DOC_SYNC, DOC_WHO, PING, PONG } from "../shared/protocol";
 import { can, type Role } from "../shared/roles";
 import { plainText } from "./doc-content";
@@ -13,8 +13,12 @@ const FLUSH_MS = 1000;
 const TEXT_EVERY_MS = 10_000;
 const COMPACT_AFTER = 100;
 const CHUNK = 1_500_000;
-const MAX_MESSAGE = 1_000_000;
 const MAX_DOCUMENT = 8_000_000;
+const VERSION_EVERY_MS = 10 * 60_000;
+const VERSIONS_KEPT = 50;
+/** An empty Yjs document still takes two bytes. */
+const EMPTY_DOCUMENT = 2;
+const TOO_LARGE = "This page is too large";
 
 interface Attachment extends LiveUser {
   clientId: number | null;
@@ -28,8 +32,10 @@ export class DocumentRoom extends DurableObject<Env> {
   private doc: Y.Doc | null = null;
   private size = 0;
   private pending: Uint8Array[] = [];
+  private editors = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private lastText = 0;
+  private nextVersionAt: number | null = null;
   private place: { workspaceId: string; pageId: string } | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -42,6 +48,9 @@ export class DocumentRoom extends DurableObject<Env> {
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS updates (n INTEGER PRIMARY KEY AUTOINCREMENT, data BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS snapshot (part INTEGER PRIMARY KEY, data BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, createdAt INTEGER NOT NULL, authors TEXT NOT NULL, data BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS authors (userId TEXT PRIMARY KEY);
     `);
   }
 
@@ -78,7 +87,7 @@ export class DocumentRoom extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): Promise<void> {
     if (typeof message === "string") return;
-    if (message.byteLength > MAX_MESSAGE) return ws.close(1009, "Message too large");
+    if (message.byteLength > MAX_DOCUMENT) return ws.close(CLOSE_TOO_LARGE, TOO_LARGE);
     const bytes = new Uint8Array(message);
     try {
       const decoder = decoding.createDecoder(bytes);
@@ -104,9 +113,11 @@ export class DocumentRoom extends DurableObject<Env> {
       return;
     }
 
-    const { role, workspaceId, pageId } = ws.deserializeAttachment() as Attachment;
+    const { role, userId, workspaceId, pageId } = ws.deserializeAttachment() as Attachment;
     if (!can(role, "edit")) return;
-    if (this.size + payload.length > MAX_DOCUMENT) return ws.close(1009, "This document is full");
+    if (this.size + payload.length > MAX_DOCUMENT) return ws.close(CLOSE_TOO_LARGE, TOO_LARGE);
+
+    this.keepVersionIfDue();
 
     // Yjs reports only what was new, so a repeated update is neither stored nor sent again.
     let fresh: Uint8Array | null = null;
@@ -119,7 +130,7 @@ export class DocumentRoom extends DurableObject<Env> {
     }
     if (!fresh) return;
     this.place = { workspaceId, pageId: pageId! };
-    this.queue(fresh);
+    this.queue(fresh, userId);
 
     const out = encoding.createEncoder();
     encoding.writeVarUint(out, DOC_SYNC);
@@ -175,8 +186,9 @@ export class DocumentRoom extends DurableObject<Env> {
    * Edits are grouped for one second before they are written. If the object stops inside that
    * second nothing is lost: every client still holds the edit and sends it again on reconnect.
    */
-  private queue(update: Uint8Array) {
+  private queue(update: Uint8Array, userId: string) {
     this.pending.push(update);
+    this.editors.add(userId);
     this.size += update.length;
     this.timer ??= setTimeout(() => this.flush(), FLUSH_MS);
   }
@@ -191,6 +203,8 @@ export class DocumentRoom extends DurableObject<Env> {
     if (merged.length < CHUNK) sql.exec("INSERT INTO updates (data) VALUES (?)", merged);
     const { n } = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM updates").one();
     if (merged.length >= CHUNK || n > COMPACT_AFTER) this.compact();
+    for (const id of this.editors) sql.exec("INSERT OR IGNORE INTO authors (userId) VALUES (?)", id);
+    this.editors.clear();
     if (Date.now() - this.lastText > TEXT_EVERY_MS || this.ctx.getWebSockets().length <= 1) {
       this.lastText = Date.now();
       this.ctx.waitUntil(this.reportText());
@@ -210,6 +224,34 @@ export class DocumentRoom extends DurableObject<Env> {
     this.size = full.length;
   }
 
+  /**
+   * Called right before an edit. When the last version is older than ten minutes it keeps the text
+   * as it is now, so there is always a copy from before someone cleared or rewrote the page.
+   */
+  private keepVersionIfDue() {
+    const now = Date.now();
+    if (this.nextVersionAt === null) {
+      const { last } = this.ctx.storage.sql.exec<{ last: number | null }>("SELECT MAX(createdAt) AS last FROM versions").one();
+      const isNew = last === null && this.size <= EMPTY_DOCUMENT;
+      this.nextVersionAt = isNew ? now + VERSION_EVERY_MS : (last ?? 0) + VERSION_EVERY_MS;
+    }
+    if (now >= this.nextVersionAt) this.keepVersion();
+  }
+
+  private keepVersion() {
+    this.flush();
+    this.nextVersionAt = Date.now() + VERSION_EVERY_MS;
+    const sql = this.ctx.storage.sql;
+    const state = Y.encodeStateAsUpdate(this.load());
+    if (state.length > CHUNK) return;
+    const authors = sql.exec<{ userId: string }>("SELECT userId FROM authors").toArray().map((r) => r.userId);
+    const { n } = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM versions").one();
+    if (n > 0 && authors.length === 0) return; // Nothing changed since the last version.
+    sql.exec("INSERT INTO versions (createdAt, authors, data) VALUES (?, ?, ?)", Date.now(), JSON.stringify(authors), state);
+    sql.exec("DELETE FROM authors");
+    sql.exec("DELETE FROM versions WHERE id NOT IN (SELECT id FROM versions ORDER BY id DESC LIMIT ?)", VERSIONS_KEPT);
+  }
+
   /** Gives the workspace the current text, so search covers document contents. */
   private async reportText() {
     if (!this.place) return;
@@ -220,8 +262,25 @@ export class DocumentRoom extends DurableObject<Env> {
   // Called by the Worker and by the workspace.
 
   async seed(update: Uint8Array): Promise<void> {
+    if (this.load().store.clients.size > 0) return;
     Y.applyUpdate(this.load(), update);
     this.compact();
+  }
+
+  async versions(): Promise<PageVersion[]> {
+    return this.ctx.storage.sql
+      .exec<{ id: number; createdAt: number; authors: string }>("SELECT id, createdAt, authors FROM versions ORDER BY id DESC")
+      .toArray()
+      .map((r) => ({ ...r, authors: JSON.parse(r.authors) as string[] }));
+  }
+
+  /** Keeps the current text right away. Used before an older version is restored. */
+  async saveVersion(): Promise<void> {
+    this.keepVersion();
+  }
+
+  async version(id: number): Promise<ArrayBuffer | null> {
+    return this.ctx.storage.sql.exec<{ data: ArrayBuffer }>("SELECT data FROM versions WHERE id = ?", id).toArray()[0]?.data ?? null;
   }
 
   async setRole(userId: string, role: Role | null): Promise<void> {
@@ -238,6 +297,8 @@ export class DocumentRoom extends DurableObject<Env> {
     this.pending = [];
     this.doc = null;
     this.size = 0;
+    this.nextVersionAt = null;
+    this.editors.clear();
     await this.ctx.storage.deleteAll();
     this.createTables();
   }

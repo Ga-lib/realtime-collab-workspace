@@ -122,6 +122,13 @@ export type Change = {
   [K in EntityName]: { kind: K; row: Entities[K] } | { kind: K; gone: string };
 }[EntityName];
 
+export interface PageVersion {
+  id: number;
+  createdAt: number;
+  /** Who edited the page since the version before this one. */
+  authors: string[];
+}
+
 export interface Presence {
   /** One per open tab. */
   connId: string;
@@ -156,5 +163,6 @@ export type ServerMessage =
 /** WebSocket close codes the client treats as final. */
 export const CLOSE_REMOVED = 4403;
 export const CLOSE_DELETED = 4410;
+export const CLOSE_TOO_LARGE = 4413;
 
 export const PEOPLE_COLORS = 8;

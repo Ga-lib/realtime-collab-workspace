@@ -20,6 +20,7 @@ import { PING, PONG } from "../shared/protocol";
 import { can, type Role } from "../shared/roles";
 import type { DemoContent } from "./demo";
 import { randomId } from "./ids";
+import { templateDocument } from "./templates";
 import { readLiveUser, type LiveUser } from "./live-user";
 import { findMember, listMembers } from "./members";
 
@@ -27,6 +28,11 @@ const LIMITS = { page: 300, board: 50, column: 400, card: 5000, comment: 10_000 
 const NOTIFICATIONS_KEPT = 100;
 const DEMO_LIFETIME_MS = 7 * 86_400_000;
 const MESSAGE_BYTES = 64_000;
+const CARD_FIELDS = "id, boardId, columnId, title, description, pos, assigneeId, dueOn, priority, createdBy, updatedAt";
+const CARD_UNDO_MS = 7 * 86_400_000;
+/** Far above what a person does by hand, low enough to stop a script from flooding everyone. */
+const FLOOD = { messages: 150, perMs: 10_000 };
+const CLOSE_FLOOD = 4429;
 
 /** Raised when a command breaks a rule. The text is shown to the person who sent it. */
 class Refused extends Error {}
@@ -45,6 +51,7 @@ type Value = string | number | null;
  */
 export class WorkspaceRoom extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
+  private recent = new WeakMap<WebSocket, { since: number; count: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -81,6 +88,9 @@ export class WorkspaceRoom extends DurableObject<Env> {
         targetId TEXT NOT NULL, preview TEXT NOT NULL, createdAt INTEGER NOT NULL, readAt INTEGER);
       CREATE INDEX IF NOT EXISTS notification_user ON notification(userId, createdAt);
     `);
+    // Workspaces made before cards could be restored do not have this column yet.
+    const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(card)").toArray();
+    if (!columns.some((c) => c.name === "deletedAt")) this.sql.exec("ALTER TABLE card ADD COLUMN deletedAt INTEGER");
   }
 
   // Sockets
@@ -109,7 +119,7 @@ export class WorkspaceRoom extends DurableObject<Env> {
       pages: this.sql.exec("SELECT * FROM page").toArray() as unknown as Page[],
       boards: this.sql.exec("SELECT * FROM board").toArray() as unknown as Board[],
       columns: this.sql.exec("SELECT * FROM column_").toArray() as unknown as Column[],
-      cards: this.sql.exec("SELECT * FROM card").toArray() as unknown as Card[],
+      cards: this.sql.exec(`SELECT ${CARD_FIELDS} FROM card WHERE deletedAt IS NULL`).toArray() as unknown as Card[],
       comments: this.sql.exec("SELECT * FROM comment").toArray().map(toComment),
       notifications: this.sql
         .exec("SELECT * FROM notification WHERE userId = ? ORDER BY createdAt DESC LIMIT ?", userId, NOTIFICATIONS_KEPT)
@@ -119,6 +129,7 @@ export class WorkspaceRoom extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, raw: ArrayBuffer | string): Promise<void> {
     if (typeof raw !== "string" || raw.length > MESSAGE_BYTES) return ws.close(1009, "Message too large");
+    if (this.isFlooding(ws)) return ws.close(CLOSE_FLOOD, "Too many changes at once");
     let json: unknown;
     try {
       json = JSON.parse(raw);
@@ -144,6 +155,9 @@ export class WorkspaceRoom extends DurableObject<Env> {
       if (!can(me.role, actionFor(command))) throw new Refused("Your role does not allow that.");
       const people = await this.checkPeople(me.workspaceId, command);
       const changes: Change[] = [];
+      if (command.type === "page.create" && command.template && !this.find("page", command.id)) {
+        await this.document(me.workspaceId, command.id).seed(templateDocument(command.template));
+      }
       this.ctx.storage.transactionSync(() => this.apply(command, me, people, changes));
       this.publish(changes, cmdId);
       this.send(ws, { type: "ack", cmdId });
@@ -153,6 +167,16 @@ export class WorkspaceRoom extends DurableObject<Env> {
       const reason = error instanceof Refused ? error.message : "Something went wrong. Try again.";
       this.send(ws, { type: "refused", cmdId, reason });
     }
+  }
+
+  private isFlooding(ws: WebSocket): boolean {
+    const now = Date.now();
+    const seen = this.recent.get(ws);
+    if (!seen || now - seen.since > FLOOD.perMs) {
+      this.recent.set(ws, { since: now, count: 1 });
+      return false;
+    }
+    return ++seen.count > FLOOD.messages;
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
@@ -327,7 +351,7 @@ export class WorkspaceRoom extends DurableObject<Env> {
         return;
       }
       case "card.update": {
-        const card = this.need("card", command.id, "That card was deleted.") as unknown as Card;
+        const card = this.needCard(command.id) as unknown as Card;
         if (command.patch.columnId) this.needColumn(command.patch.columnId, card.boardId);
         if (command.patch.title?.trim() === "") throw new Refused("A card needs a title.");
         this.update("card", command.id, { ...command.patch, updatedAt: now });
@@ -340,10 +364,20 @@ export class WorkspaceRoom extends DurableObject<Env> {
       }
       case "card.delete":
         if (!this.find("card", command.id)) return;
-        this.sql.exec("DELETE FROM card WHERE id = ?", command.id);
-        this.dropDiscussion([command.id], out);
+        for (const old of this.ids("SELECT id FROM card WHERE deletedAt < ?", now - CARD_UNDO_MS)) {
+          this.sql.exec("DELETE FROM card WHERE id = ?", old);
+          this.dropDiscussion([old], out);
+        }
+        this.update("card", command.id, { deletedAt: now });
         out.push({ kind: "card", gone: command.id });
         return;
+      case "card.restore": {
+        const card = this.need("card", command.id, "That card can no longer be restored.");
+        this.need("column_", card.columnId as string, "The column of that card was deleted.");
+        this.update("card", command.id, { deletedAt: null });
+        out.push(this.changed("card", command.id));
+        return;
+      }
       case "comment.create":
         this.addComment(command, me, people, out);
         return;
@@ -389,7 +423,7 @@ export class WorkspaceRoom extends DurableObject<Env> {
     if (this.find("comment", command.id)) return;
     this.checkLimit("comment");
     const { targetType, targetId, threadId } = command;
-    const target = this.need(targetType, targetId, `That ${targetType} was deleted.`);
+    const target = targetType === "card" ? this.needCard(targetId) : this.need("page", targetId, "That page was deleted.");
     if (threadId) {
       const first = this.need("comment", threadId, "That comment was deleted.");
       if (first.threadId || first.targetId !== targetId) throw new Refused("That thread does not exist here.");
@@ -439,6 +473,12 @@ export class WorkspaceRoom extends DurableObject<Env> {
     return row;
   }
 
+  private needCard(id: string): Record<string, Value> {
+    const card = this.need("card", id, "That card was deleted.");
+    if (card.deletedAt) throw new Refused("That card was deleted.");
+    return card;
+  }
+
   private needColumn(columnId: string, boardId: string) {
     const column = this.need("column_", columnId, "That column was deleted.");
     if (column.boardId !== boardId) throw new Refused("That column is on another board.");
@@ -465,7 +505,8 @@ export class WorkspaceRoom extends DurableObject<Env> {
   }
 
   private changed(table: Table, id: string): Change {
-    const row = this.find(table, id)!;
+    const { deletedAt, ...row } = this.find(table, id)!;
+    if (table === "page") row.deletedAt = deletedAt!;
     if (table === "comment") return { kind: "comment", row: toComment(row) };
     return { kind: table === "column_" ? "column" : table, row } as unknown as Change;
   }

@@ -222,6 +222,68 @@ app.post("/api/me/upgrade", async (c) => {
   return c.json({ ok: true });
 });
 
+/** Asks for the current password before a change that could lock the owner out. */
+async function confirmPassword(c: Ctx, given: string): Promise<void> {
+  const me = c.get("me");
+  if (me.isGuest) throw new HttpError(400, "Guests do not have a password.");
+  await limit(c.env.AUTH_LIMITER, address(c));
+  const row = await c.env.DB.prepare("SELECT password FROM users WHERE id = ?").bind(me.id).first<{ password: string }>();
+  const result = await c.env.ACCOUNTS.getByName(me.email!).verify(given, row?.password ?? null);
+  if (result === "locked") throw new HttpError(429, "Too many wrong passwords. Wait 10 minutes and try again.");
+  if (result === "wrong") throw new HttpError(403, "The current password is wrong.");
+}
+
+const currentPassword = v.pipe(v.string("Enter your current password."), v.maxLength(200));
+
+app.post("/api/me/password", async (c) => {
+  const input = await read(c, v.object({ current: currentPassword, password }));
+  await confirmPassword(c, input.current);
+  const me = c.get("me");
+  const hash = await c.env.ACCOUNTS.getByName(me.email!).hash(input.password);
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE users SET password = ? WHERE id = ?").bind(hash, me.id),
+    c.env.DB.prepare("DELETE FROM sessions WHERE userId = ?").bind(me.id),
+  ]);
+  c.header("set-cookie", await startSession(c.env.DB, me.id));
+  return c.json({ ok: true });
+});
+
+app.post("/api/me/sign-out-others", async (c) => {
+  const me = c.get("me");
+  await c.env.DB.prepare("DELETE FROM sessions WHERE userId = ?").bind(me.id).run();
+  c.header("set-cookie", await startSession(c.env.DB, me.id));
+  return c.json({ ok: true });
+});
+
+app.post("/api/me/delete", async (c) => {
+  const input = await read(c, v.object({ current: currentPassword }));
+  await confirmPassword(c, input.current);
+  const me = c.get("me");
+  const { results } = await c.env.DB
+    .prepare(
+      `SELECT w.id, w.name, m.role, (SELECT COUNT(*) FROM members x WHERE x.workspaceId = w.id) AS people,
+         (SELECT COUNT(*) FROM members x WHERE x.workspaceId = w.id AND x.role = 'owner') AS owners
+       FROM members m JOIN workspaces w ON w.id = m.workspaceId WHERE m.userId = ?`,
+    )
+    .bind(me.id)
+    .all<{ id: string; name: string; role: Role; people: number; owners: number }>();
+  const stuck = results.find((w) => w.role === "owner" && w.owners === 1 && w.people > 1);
+  if (stuck) throw new HttpError(400, `Other people use "${stuck.name}". Make one of them an owner, or delete that workspace first.`);
+  const alone = results.filter((w) => w.people === 1);
+  await c.env.DB.batch([
+    ...alone.map((w) => c.env.DB.prepare("DELETE FROM workspaces WHERE id = ?").bind(w.id)),
+    c.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(me.id),
+  ]);
+  await Promise.all(
+    results.map((w) => {
+      const room = c.env.WORKSPACES.getByName(w.id);
+      return w.people === 1 ? room.destroy(w.id) : room.memberChanged(w.id, me.id);
+    }),
+  );
+  c.header("set-cookie", await endSession(c.env.DB, c.req.raw));
+  return c.json({ ok: true });
+});
+
 app.post("/api/workspaces", async (c) => {
   const input = await read(c, v.object({ name }));
   const me = c.get("me");
@@ -306,6 +368,29 @@ app.delete("/api/workspaces/:id/members/:userId", async (c) => {
   if (meta.changes === 0) throw new HttpError(400, "A workspace needs at least one owner.");
   await c.env.WORKSPACES.getByName(id).memberChanged(id, userId);
   return c.json({ ok: true });
+});
+
+// Page history
+
+app.get("/api/workspaces/:id/pages/:pageId/versions", async (c) => {
+  const { id, pageId } = c.req.param();
+  await authorize(c, id, "read");
+  return c.json({ versions: await c.env.DOCUMENTS.getByName(`${id}/${pageId}`).versions() });
+});
+
+app.post("/api/workspaces/:id/pages/:pageId/versions", async (c) => {
+  const { id, pageId } = c.req.param();
+  await authorize(c, id, "edit");
+  await c.env.DOCUMENTS.getByName(`${id}/${pageId}`).saveVersion();
+  return c.json({ ok: true });
+});
+
+app.get("/api/workspaces/:id/pages/:pageId/versions/:version", async (c) => {
+  const { id, pageId, version } = c.req.param();
+  await authorize(c, id, "read");
+  const data = await c.env.DOCUMENTS.getByName(`${id}/${pageId}`).version(Number(version) || 0);
+  if (!data) throw new HttpError(404, "That version no longer exists.");
+  return c.body(data, 200, { "content-type": "application/octet-stream" });
 });
 
 // Live connections

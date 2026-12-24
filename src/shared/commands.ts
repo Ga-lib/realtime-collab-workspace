@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import type { Action } from "./roles";
 import { LABELS } from "./model";
+import { TEMPLATES } from "./templates";
 
 const id = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{6,40}$/));
 const pos = v.pipe(v.string(), v.regex(/^[0-9A-Za-z]{1,200}$/));
@@ -24,7 +25,7 @@ const cardPatch = v.partial(
 );
 
 export const Command = v.variant("type", [
-  v.object({ type: v.literal("page.create"), id, parentId: v.nullable(id), title, pos }),
+  v.object({ type: v.literal("page.create"), id, parentId: v.nullable(id), title, pos, template: v.optional(v.picklist(TEMPLATES)) }),
   v.object({
     type: v.literal("page.update"),
     id,
@@ -50,6 +51,7 @@ export const Command = v.variant("type", [
   v.object({ type: v.literal("card.create"), id, boardId: id, columnId: id, title: named, pos }),
   v.object({ type: v.literal("card.update"), id, patch: cardPatch }),
   v.object({ type: v.literal("card.delete"), id }),
+  v.object({ type: v.literal("card.restore"), id }),
   v.object({
     type: v.literal("comment.create"),
     id,
