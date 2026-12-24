@@ -6,6 +6,7 @@ import { Discussion } from "../app/Discussion";
 import { goTo, send, useCan, useWorkspace } from "../app/store";
 import { Here } from "../docs/PageView";
 import { Dialog, DraftField } from "../ui/controls";
+import { toast } from "../ui/toast";
 import { PRIORITY_NAMES } from "./details";
 
 export function CardDialog({ card, columns, onClose }: { card: Card; columns: Column[]; onClose: () => void }) {
@@ -59,9 +60,10 @@ export function CardDialog({ card, columns, onClose }: { card: Card; columns: Co
       <Discussion targetType="card" targetId={card.id} />
       {canEdit && (
         <button type="button" className="text-button danger" onClick={() => {
-          if (!confirm(`Delete "${card.title}"? This cannot be undone.`)) return;
           onClose();
-          void send({ type: "card.delete", id: card.id });
+          void send({ type: "card.delete", id: card.id }).then((ok) => {
+            if (ok) toast(`Deleted "${card.title}".`, { label: "Undo", run: () => void send({ type: "card.restore", id: card.id }) });
+          });
         }}>
           <Trash2 size={16} aria-hidden /> Delete card
         </button>

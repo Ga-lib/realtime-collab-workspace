@@ -1,4 +1,4 @@
-import type { Invite, Me, WorkspaceSummary } from "../shared/model";
+import type { Invite, Me, PageVersion, WorkspaceSummary } from "../shared/model";
 import type { Role } from "../shared/roles";
 
 export class ApiError extends Error {
@@ -34,6 +34,16 @@ export const api = {
   upgrade: (input: Credentials & { name: string }) => call("POST", "/me/upgrade", input),
   signup: (input: Credentials & { name: string }) => call<{ workspaceId: string }>("POST", "/auth/signup", input),
   login: (input: Credentials) => call("POST", "/auth/login", input),
+  changePassword: (current: string, password: string) => call("POST", "/me/password", { current, password }),
+  signOutOthers: () => call("POST", "/me/sign-out-others"),
+  deleteAccount: (current: string) => call("POST", "/me/delete", { current }),
+  versions: (id: string, pageId: string) => call<{ versions: PageVersion[] }>("GET", `/workspaces/${id}/pages/${pageId}/versions`),
+  saveVersion: (id: string, pageId: string) => call("POST", `/workspaces/${id}/pages/${pageId}/versions`),
+  version: async (id: string, pageId: string, version: number): Promise<Uint8Array> => {
+    const response = await fetch(`/api/workspaces/${id}/pages/${pageId}/versions/${version}`);
+    if (!response.ok) throw new ApiError(response.status, "That version could not be loaded. Try again.");
+    return new Uint8Array(await response.arrayBuffer());
+  },
   logout: () => call("POST", "/auth/logout"),
   demo: () => call<{ workspaceId: string }>("POST", "/auth/demo"),
   invite: (token: string) => call<{ workspace: string; role: Role }>("GET", `/invites/${token}`),

@@ -3,6 +3,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import type { Page } from "../../shared/model";
 import { byPos, posAt } from "../../shared/order";
+import { TEMPLATE_INFO, TEMPLATES, type Template } from "../../shared/templates";
 import { api, newId } from "../api";
 import { Menu } from "../ui/controls";
 import { AvatarStack, Mark } from "../ui/people";
@@ -35,11 +36,11 @@ export function Sidebar({ account, onSearch, onClose }: Props) {
   }, [pages]);
   const boardList = Object.values(boards).sort(byPos);
 
-  const addPage = (parentId: string | null) => {
+  const addPage = (parentId: string | null, template?: Template) => {
     const pageId = newId();
     const siblings = children.get(parentId) ?? [];
     // Wait for the server before opening the page, because its live document needs the page to exist.
-    void send({ type: "page.create", id: pageId, parentId, title: "", pos: posAt(siblings, siblings.length) }).then((ok) => ok && navigate(`/w/${id}/p/${pageId}`));
+    void send({ type: "page.create", id: pageId, parentId, title: template ? TEMPLATE_INFO[template].title : "", pos: posAt(siblings, siblings.length), template }).then((ok) => ok && navigate(`/w/${id}/p/${pageId}`));
   };
   const addBoard = () => {
     const boardId = newId();
@@ -54,7 +55,16 @@ export function Sidebar({ account, onSearch, onClose }: Props) {
       </div>
       <button type="button" className="search-button" onClick={onSearch}><Search size={16} aria-hidden /> Search <kbd>Ctrl K</kbd></button>
 
-      <Section title="Pages" action={canEdit && <button type="button" className="icon-button" aria-label="Add a page" title="Add a page" onClick={() => addPage(null)}><Plus size={16} /></button>}>
+      <Section title="Pages" action={canEdit && (
+        <Menu label="Add a page" icon={<Plus size={16} />}>
+          {(close) => (
+            <>
+              <button type="button" onClick={() => { addPage(null); close(); }}>Blank page</button>
+              {TEMPLATES.map((t) => <button key={t} type="button" onClick={() => { addPage(null, t); close(); }}>{TEMPLATE_INFO[t].name}</button>)}
+            </>
+          )}
+        </Menu>
+      )}>
         {(children.get(null) ?? []).map((p) => <PageItem key={p.id} page={p} tree={children} onAdd={addPage} />)}
         {!children.get(null) && <li className="quiet">No pages yet.</li>}
       </Section>
@@ -207,7 +217,7 @@ function Switcher({ account }: { account: Account }) {
   const name = useWorkspace((s) => s.name);
   const [, navigate] = useLocation();
   return (
-    <Menu label="Switch workspace" className="switcher" icon={<><Mark /> <strong>{name}</strong> <ChevronsUpDown size={14} aria-hidden /></>}>
+    <Menu label={`${name}, switch workspace`} className="switcher" icon={<><Mark /> <strong>{name}</strong> <ChevronsUpDown size={14} aria-hidden /></>}>
       {(close) => (
         <>
           {account.workspaces.map((w) => (

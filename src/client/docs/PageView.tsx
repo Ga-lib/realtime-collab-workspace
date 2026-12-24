@@ -1,18 +1,21 @@
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
-import { ChevronRight, MessageSquare, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, MessageSquare, MoreHorizontal, Trash2, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import type { Anchor, Page } from "../../shared/model";
 import { memberNow, send, useCan, useWorkspace } from "../app/store";
 import { Discussion, type NewThread } from "../app/Discussion";
 import type { LinkStatus } from "../socket";
-import { DraftField, timeAgo } from "../ui/controls";
+import { DraftField, Menu, timeAgo } from "../ui/controls";
 import { AvatarStack } from "../ui/people";
+import { toast } from "../ui/toast";
 import { anchorForSelection, CommentAnchors, scrollToThread, showThreads } from "./anchors";
 import { editorExtensions } from "./extensions";
 import { DocumentLink } from "./link";
 import { SlashCommands } from "./slash";
 import { Toolbar } from "./Toolbar";
+
+const HistoryDialog = lazy(() => import("./HistoryDialog"));
 
 export function PageView({ page }: { page: Page }) {
   const workspaceId = useWorkspace((s) => s.id);
@@ -24,6 +27,7 @@ export function PageView({ page }: { page: Page }) {
   const [active, setActive] = useState<string | null>(null);
   const [draft, setDraft] = useState<NewThread | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [history, setHistory] = useState(false);
 
   useEffect(() => {
     const opened = new DocumentLink(workspaceId, page.id, { synced: () => setSynced(true), status: setStatus });
@@ -64,8 +68,14 @@ export function PageView({ page }: { page: Page }) {
           <button type="button" className="text-button" aria-expanded={showComments} onClick={() => setShowComments(!showComments)}>
             <MessageSquare size={16} aria-hidden /> {count === 0 ? "Comments" : `${count} open`}
           </button>
+          {editor && <PageMenu page={page} editor={editor} onHistory={() => setHistory(true)} />}
         </div>
         {page.deletedAt && <BinNotice page={page} />}
+        {status === "too-large" && (
+          <div className="notice" role="alert">
+            <p>This page is too large to save. Copy your latest text somewhere else, then reload and split it over several pages.</p>
+          </div>
+        )}
         <div className="sheet">
           <DraftField
             key={page.id}
@@ -79,7 +89,7 @@ export function PageView({ page }: { page: Page }) {
             onSave={(title) => send({ type: "page.update", id: page.id, patch: { title } })}
           />
           {link && synced ? (
-            <Document link={link} canEdit={canEdit} onOpenThread={open} onReady={setEditor} onComment={comment} />
+            <Document link={link} canEdit={canEdit && status !== "too-large"} onOpenThread={open} onReady={setEditor} onComment={comment} />
           ) : (
             <p className="quiet" role="status">{status === "offline" ? "No connection. This page opens as soon as you are back online." : "Opening the page…"}</p>
           )}
@@ -108,6 +118,11 @@ export function PageView({ page }: { page: Page }) {
             }}
           />
         </aside>
+      )}
+      {history && editor && (
+        <Suspense>
+          <HistoryDialog page={page} editor={editor} canRestore={canEdit} onClose={() => setHistory(false)} />
+        </Suspense>
       )}
     </div>
   );
@@ -152,6 +167,36 @@ function Document({ link, canEdit, onOpenThread, onReady, onComment }: DocumentP
       <EditorContent editor={editor} />
       <Toolbar editor={editor} canEdit={canEdit} canComment={canComment} onComment={onComment} />
     </>
+  );
+}
+
+function PageMenu({ page, editor, onHistory }: { page: Page; editor: Editor; onHistory: () => void }) {
+  const markdown = async () => (await import("./markdown")).toMarkdown(page.title, editor.getJSON());
+  return (
+    <Menu label="Page actions" icon={<MoreHorizontal size={18} />}>
+      {(close) => (
+        <>
+          <button type="button" onClick={() => { close(); onHistory(); }}>Version history</button>
+          <button type="button" onClick={async () => {
+            close();
+            try {
+              await navigator.clipboard.writeText(await markdown());
+              toast("Page copied as Markdown.");
+            } catch {
+              toast("Your browser did not allow copying. Download the page instead.");
+            }
+          }}>Copy as Markdown</button>
+          <button type="button" onClick={async () => {
+            close();
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob([await markdown()], { type: "text/markdown" }));
+            link.download = `${page.title.replace(/[^\p{L}\p{M}\p{N} _-]/gu, "").trim() || "Untitled"}.md`;
+            link.click();
+            URL.revokeObjectURL(link.href);
+          }}>Download as Markdown</button>
+        </>
+      )}
+    </Menu>
   );
 }
 

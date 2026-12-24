@@ -24,7 +24,9 @@ export function BoardView({ board }: { board: Board }) {
   const allCards = useWorkspace((s) => s.tables.card);
   const [, navigate] = useLocation();
   const openId = new URLSearchParams(useSearch()).get("card");
-  const [mine, setMine] = useState(false);
+  /** A member ID, "" for every card or "none" for cards without anyone. */
+  const [person, setPerson] = useState("");
+  const members = useWorkspace((s) => s.tables.member);
   const you = useWorkspace((s) => s.you);
   /** Where the dragged card would land. Everyone else's changes keep arriving during a drag. */
   const [drag, setDrag] = useState<{ id: string; columnId: string; index: number } | null>(null);
@@ -33,12 +35,12 @@ export function BoardView({ board }: { board: Board }) {
   const lists = useMemo(() => {
     const out: Record<string, Card[]> = Object.fromEntries(columns.map((c) => [c.id, []]));
     for (const card of Object.values(allCards).sort(byPos)) {
-      if (card.id !== drag?.id && (!mine || card.assigneeId === you)) out[card.columnId]?.push(card);
+      if (card.id !== drag?.id && (person === "" || (card.assigneeId ?? "none") === person)) out[card.columnId]?.push(card);
     }
     const dragged = drag && allCards[drag.id];
     if (dragged) out[drag.columnId]?.splice(drag.index, 0, dragged);
     return out;
-  }, [columns, allCards, drag, mine, you]);
+  }, [columns, allCards, drag, person]);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
@@ -81,7 +83,14 @@ export function BoardView({ board }: { board: Board }) {
         <DraftField key={board.id} className="board-title" label="Board title" maxLength={80} required value={board.title} disabled={!canEdit}
           onSave={(t) => send({ type: "board.update", id: board.id, patch: { title: t.trim() } })} />
         <Here at={`b/${board.id}`} />
-        <label className="check"><input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} /> Only my cards</label>
+        <label className="filter">Show
+          <select value={person} onChange={(e) => setPerson(e.target.value)}>
+            <option value="">All cards</option>
+            <option value={you}>My cards</option>
+            {Object.values(members).filter((m) => m.id !== you).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            <option value="none">Unassigned</option>
+          </select>
+        </label>
       </header>
       <DndContext
         sensors={sensors}
@@ -105,7 +114,7 @@ export function BoardView({ board }: { board: Board }) {
       >
         <div className="columns">
           {columns.map((column, i) => (
-            <ColumnView key={column.id} column={column} cards={lists[column.id]!} columns={columns} index={i} onOpen={open} filtered={mine} />
+            <ColumnView key={column.id} column={column} cards={lists[column.id]!} columns={columns} index={i} onOpen={open} filtered={person !== ""} />
           ))}
           {canEdit && <AddColumn boardId={board.id} columns={columns} />}
         </div>
@@ -162,7 +171,7 @@ function ColumnView({ column, cards, columns, index, filtered, onOpen }: ColumnP
       <SortableContext items={cards.map((c) => c.id)} strategy={verticalListSortingStrategy}>
         <div ref={setNodeRef} className="cards">
           {cards.map((card) => <SortableCard key={card.id} card={card} disabled={!canEdit} onOpen={onOpen} />)}
-          {cards.length === 0 && !adding && <p className="quiet">{filtered ? "None of your cards are here." : "No cards."}</p>}
+          {cards.length === 0 && !adding && <p className="quiet">{filtered ? "No matching cards." : "No cards."}</p>}
           {adding && <AddCard onAdd={add} onDone={() => setAdding(false)} />}
         </div>
       </SortableContext>

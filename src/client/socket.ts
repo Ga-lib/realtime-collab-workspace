@@ -1,7 +1,12 @@
-import { CLOSE_DELETED, CLOSE_REMOVED } from "../shared/model";
+import { CLOSE_DELETED, CLOSE_REMOVED, CLOSE_TOO_LARGE } from "../shared/model";
 import { PING, PONG } from "../shared/protocol";
 
-export type LinkStatus = "connecting" | "live" | "offline" | "removed" | "deleted";
+export type LinkStatus = "connecting" | "live" | "offline" | "removed" | "deleted" | "too-large";
+
+/** Codes after which connecting again cannot help. */
+const FINAL: Record<number, LinkStatus> = {
+  [CLOSE_REMOVED]: "removed", [CLOSE_DELETED]: "deleted", [CLOSE_TOO_LARGE]: "too-large",
+};
 
 const PING_EVERY_MS = 25_000;
 const PONG_WITHIN_MS = 8_000;
@@ -75,9 +80,10 @@ export class Socket {
     };
     ws.onclose = (event) => {
       if (this.ws !== ws) return;
-      if (event.code === CLOSE_REMOVED || event.code === CLOSE_DELETED) {
+      const final = FINAL[event.code];
+      if (final) {
         this.close();
-        this.on.status(event.code === CLOSE_REMOVED ? "removed" : "deleted");
+        this.on.status(final);
       } else this.lost();
     };
   }

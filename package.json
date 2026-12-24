@@ -1,6 +1,6 @@
 {
   "name": "realtime-collab-workspace",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Boithok: a real-time workspace with live documents, boards, comments and roles",
   "author": "Wakib Jahan Galib",
@@ -28,6 +28,7 @@
     "@tiptap/extension-collaboration-caret": "^3.35.3",
     "@tiptap/extension-list": "^3.35.3",
     "@tiptap/extensions": "^3.35.3",
+    "@tiptap/markdown": "^3.35.3",
     "@tiptap/pm": "^3.35.3",
     "@tiptap/react": "^3.35.3",
     "@tiptap/starter-kit": "^3.35.3",
@@ -46,6 +47,7 @@
     "zustand": "^5.1.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@cloudflare/vitest-plugin": "^1.13.2",
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",

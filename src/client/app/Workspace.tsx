@@ -2,8 +2,9 @@ import { Bell, Menu as MenuIcon, WifiOff } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, Redirect, Route, Switch, useLocation } from "wouter";
 import type { Me, Notification, WorkspaceSummary } from "../../shared/model";
-import { byPos } from "../../shared/order";
-import { api, ApiError } from "../api";
+import { byPos, posAt } from "../../shared/order";
+import { TEMPLATE_INFO, TEMPLATES, type Template } from "../../shared/templates";
+import { api, ApiError, newId } from "../api";
 import { BoardView } from "../boards/BoardView";
 import { PageView } from "../docs/PageView";
 import { Menu, timeAgo } from "../ui/controls";
@@ -11,7 +12,8 @@ import { Avatar, AvatarStack } from "../ui/people";
 import { SearchDialog } from "./SearchDialog";
 import { SettingsView } from "./SettingsView";
 import { Sidebar } from "./Sidebar";
-import { goTo, openWorkspace, send, useMember, useWorkspace } from "./store";
+import { goTo, openWorkspace, send, useCan, useMember, useWorkspace } from "./store";
+import { toast } from "../ui/toast";
 
 export interface Account {
   me: Me;
@@ -42,6 +44,19 @@ export default function Workspace({ id }: { id: string }) {
 
   useEffect(() => void loadAccount(), [id]);
   useEffect(() => (account ? openWorkspace(id) : undefined), [id, account !== null]);
+
+  // Offline can also mean signed out or removed. Those need an answer, not another try.
+  useEffect(() => {
+    if (status !== "offline" || !account) return;
+    const check = () => {
+      if (navigator.onLine) api.me().then(
+        ({ workspaces }) => !workspaces.some((w) => w.id === id) && setProblem("You are no longer a member of this workspace."),
+        (error) => error instanceof ApiError && error.status === 401 && setProblem("You were logged out. Log in again to continue."),
+      );
+    };
+    const timer = setInterval(check, 5000);
+    return () => clearInterval(timer);
+  }, [status, account, id]);
 
   const inside = path.split("/").slice(3).join("/");
   useEffect(() => {
@@ -128,7 +143,39 @@ function Home() {
   const pages = useWorkspace((s) => s.tables.page);
   const first = Object.values(pages).filter((p) => !p.deletedAt && !p.parentId).sort(byPos)[0];
   if (first) return <Redirect to={`/w/${id}/p/${first.id}`} replace />;
-  return <p className="empty">Nothing here yet. Add the first page or board from the list on the left.</p>;
+  return <Start />;
+}
+
+/** The first screen of an empty workspace. */
+function Start() {
+  const id = useWorkspace((s) => s.id);
+  const boards = useWorkspace((s) => s.tables.board);
+  const canEdit = useCan("edit");
+  const [, navigate] = useLocation();
+  if (!canEdit) return <p className="empty">Nothing here yet. Pages and boards appear here as soon as someone adds them.</p>;
+
+  const page = async (template?: Template) => {
+    const pageId = newId();
+    const title = template ? TEMPLATE_INFO[template].title : "";
+    if (await send({ type: "page.create", id: pageId, parentId: null, title, pos: posAt([], 0), template })) navigate(`/w/${id}/p/${pageId}`);
+  };
+  const board = async () => {
+    const boardId = newId();
+    const list = Object.values(boards).sort(byPos);
+    if (await send({ type: "board.create", id: boardId, title: "Tasks", pos: posAt(list, list.length) })) navigate(`/w/${id}/b/${boardId}`);
+  };
+  return (
+    <div className="start">
+      <h1>What do you want to start with?</h1>
+      <ul>
+        {TEMPLATES.map((t) => (
+          <li key={t}><button type="button" onClick={() => page(t)}><strong>{TEMPLATE_INFO[t].name}</strong><span>{TEMPLATE_INFO[t].hint}</span></button></li>
+        ))}
+        <li><button type="button" onClick={board}><strong>Task board</strong><span>Cards in three columns: to do, in progress and done</span></button></li>
+        <li><button type="button" onClick={() => page()}><strong>Blank page</strong><span>Just a title and an empty page</span></button></li>
+      </ul>
+    </div>
+  );
 }
 
 function Online() {
@@ -168,6 +215,7 @@ function NotificationItem({ item, onOpen }: { item: Notification; onOpen: () => 
   return (
     <button type="button" className="notification" data-unread={!item.readAt || undefined} onClick={() => {
       if (!item.readAt) void send({ type: "notification.read", id: item.id });
+      if (item.targetType === "card" && !boardId) return toast("That card was deleted.");
       navigate(item.targetType === "page" ? `/w/${id}/p/${item.targetId}` : `/w/${id}/b/${boardId}?card=${item.targetId}`);
       onOpen();
     }}>

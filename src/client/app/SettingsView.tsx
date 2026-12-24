@@ -147,6 +147,7 @@ function You({ account: { me }, onChanged }: { account: Account; onChanged: () =
           <AccountForm mode="upgrade" initialName={me.name === "Guest" ? "" : me.name} onDone={() => { toast("Your account is ready."); onChanged(); }} />
         </>
       ) : <p>Logged in as {me.email}.</p>}
+      {!me.isGuest && <Security />}
       <form key={me.name} className="row" onSubmit={(e) => {
         e.preventDefault();
         const name = String(new FormData(e.currentTarget).get("name"));
@@ -167,6 +168,47 @@ function You({ account: { me }, onChanged }: { account: Account; onChanged: () =
         }}>Log out</button>
       </div>
     </section>
+  );
+}
+
+function Security() {
+  const [, navigate] = useLocation();
+  const [open, setOpen] = useState<"password" | "delete" | null>(null);
+  const toggle = (part: "password" | "delete") => setOpen(open === part ? null : part);
+  return (
+    <>
+      <div className="row">
+        <button type="button" className="button quiet-button" aria-expanded={open === "password"} onClick={() => toggle("password")}>Change password</button>
+        <button type="button" className="button quiet-button" onClick={() => attempt(api.signOutOthers).then((ok) => ok && toast("Every other device is logged out."))}>Log out other devices</button>
+        <button type="button" className="text-button danger" aria-expanded={open === "delete"} onClick={() => toggle("delete")}>Delete account</button>
+      </div>
+      {open === "password" && (
+        <form className="account-form" onSubmit={(e) => {
+          e.preventDefault();
+          const form = new FormData(e.currentTarget);
+          void attempt(() => api.changePassword(String(form.get("current")), String(form.get("password")))).then((ok) => {
+            if (!ok) return;
+            setOpen(null);
+            toast("Password changed. Other devices are logged out.");
+          });
+        }}>
+          <label>Current password <input name="current" type="password" autoComplete="current-password" required autoFocus /></label>
+          <label>New password <input name="password" type="password" autoComplete="new-password" minLength={10} maxLength={200} required /><small>At least 10 characters.</small></label>
+          <button type="submit" className="button">Change password</button>
+        </form>
+      )}
+      {open === "delete" && (
+        <form className="account-form" onSubmit={(e) => {
+          e.preventDefault();
+          const current = String(new FormData(e.currentTarget).get("current"));
+          void attempt(() => api.deleteAccount(current)).then((ok) => { if (ok) { toast("Your account is deleted."); navigate("/"); } });
+        }}>
+          <p>This deletes your account and every workspace only you use. Your pages and comments in other people's workspaces stay, without your name. It cannot be undone.</p>
+          <label>Current password <input name="current" type="password" autoComplete="current-password" required autoFocus /></label>
+          <button type="submit" className="button danger-button">Delete my account</button>
+        </form>
+      )}
+    </>
   );
 }
 
