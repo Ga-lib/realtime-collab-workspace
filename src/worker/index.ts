@@ -3,8 +3,9 @@ import * as v from "valibot";
 import { PEOPLE_COLORS, type Invite, type Me, type WorkspaceSummary } from "../shared/model";
 import { can, ROLES, type Action, type Role } from "../shared/roles";
 import { demoContent } from "./demo";
-import { randomId } from "./ids";
+import { randomId, sha256 } from "./ids";
 import { withLiveUser } from "./live-user";
+import { canSendMail, DAILY, plainName, sendMail, takeQuota } from "./mail";
 import { findMember } from "./members";
 import { currentUser, endSession, startSession } from "./session";
 
@@ -17,6 +18,7 @@ type Ctx = Context<App>;
 
 const INVITE_LIFETIME_MS = 7 * 86_400_000;
 const MAX_WORKSPACES = 20;
+const RESET_LIFETIME_MS = 60 * 60_000;
 
 class HttpError extends Error {
   constructor(readonly status: 400 | 401 | 403 | 404 | 409 | 429, message: string) {
@@ -94,6 +96,9 @@ app.use("/api/*", async (c, next) => {
 
 app.get("/api/health", (c) => c.json({ ok: true }));
 
+/** Tells the client which optional parts are switched on. */
+app.get("/api/config", (c) => c.json({ email: canSendMail(c.env) }));
+
 // Accounts
 
 app.post("/api/auth/signup", async (c) => {
@@ -119,6 +124,56 @@ app.post("/api/auth/login", async (c) => {
   const result = await c.env.ACCOUNTS.getByName(input.email).verify(input.password, user?.password ?? null);
   if (result === "locked") throw new HttpError(429, "Too many wrong passwords. Wait 10 minutes and try again.");
   if (result === "wrong" || !user) throw new HttpError(401, "The email or password is wrong.");
+  c.header("set-cookie", await startSession(c.env.DB, user.id));
+  return c.json({ ok: true });
+});
+
+async function sendResetLink(env: Env, address: string, origin: string): Promise<void> {
+  const user = await env.DB.prepare("SELECT id, name FROM users WHERE email = ?").bind(address).first<{ id: string; name: string }>();
+  if (!user || !(await takeQuota(env.DB, `reset:${user.id}`, DAILY.resetsPerPerson)) || !(await takeQuota(env.DB, "all", DAILY.all))) return;
+  const token = randomId(40);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM password_resets WHERE expiresAt < ?").bind(Date.now()),
+    env.DB.prepare("INSERT INTO password_resets (tokenHash, userId, expiresAt) VALUES (?, ?, ?)")
+      .bind(await sha256(token), user.id, Date.now() + RESET_LIFETIME_MS),
+  ]);
+  await sendMail(env, {
+    to: address,
+    subject: "Choose a new Boithok password",
+    lines: [
+      `Hi ${plainName(user.name)},`,
+      "Someone asked for a new password for your Boithok account. If it was you, use the button below within one hour.",
+      "If it was not you, ignore this email. Your password stays the same.",
+    ],
+    // The token sits after the #, so it never reaches a server log.
+    button: { label: "Choose a new password", url: `${origin}/reset#${token}` },
+  });
+}
+
+app.post("/api/auth/forgot", async (c) => {
+  await limit(c.env.AUTH_LIMITER, address(c));
+  if (!canSendMail(c.env)) throw new HttpError(400, "Password reset is not available here.");
+  const input = await read(c, v.object({ email }));
+  // The answer is the same and just as fast for unknown addresses, so nobody can test who has an account.
+  c.executionCtx.waitUntil(sendResetLink(c.env, input.email, new URL(c.req.url).origin));
+  return c.json({ ok: true });
+});
+
+app.post("/api/auth/reset", async (c) => {
+  await limit(c.env.AUTH_LIMITER, address(c));
+  const input = await read(c, v.object({ token: v.string(), password }));
+  const reset = await c.env.DB.prepare("DELETE FROM password_resets WHERE tokenHash = ? AND expiresAt > ? RETURNING userId")
+    .bind(await sha256(input.token), Date.now()).first<{ userId: string }>();
+  const user = reset && (await c.env.DB.prepare("SELECT id, email FROM users WHERE id = ?").bind(reset.userId).first<{ id: string; email: string }>());
+  if (!user) throw new HttpError(400, "This link has expired or was already used. Ask for a new one.");
+  const guard = c.env.ACCOUNTS.getByName(user.email);
+  const hash = await guard.hash(input.password);
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE users SET password = ? WHERE id = ?").bind(hash, user.id),
+    c.env.DB.prepare("DELETE FROM sessions WHERE userId = ?").bind(user.id),
+    c.env.DB.prepare("DELETE FROM password_resets WHERE userId = ?").bind(user.id),
+  ]);
+  await guard.unlock();
   c.header("set-cookie", await startSession(c.env.DB, user.id));
   return c.json({ ok: true });
 });
@@ -174,6 +229,8 @@ app.post("/api/invites/:token/accept", async (c) => {
   // Someone who is already a member keeps the role they have.
   await c.env.DB.prepare("INSERT OR IGNORE INTO members (workspaceId, userId, role, joinedAt) VALUES (?, ?, ?, ?)")
     .bind(invite.workspaceId, me.id, invite.role, Date.now()).run();
+  // An invite sent by email is for one person.
+  await c.env.DB.prepare("DELETE FROM invites WHERE token = ? AND email IS NOT NULL").bind(c.req.param("token")).run();
   await c.env.WORKSPACES.getByName(invite.workspaceId).memberChanged(invite.workspaceId, me.id);
   return c.json({ workspaceId: invite.workspaceId });
 });
@@ -316,7 +373,7 @@ app.get("/api/workspaces/:id/invites", async (c) => {
   const id = c.req.param("id");
   await authorize(c, id, "manage");
   const { results } = await c.env.DB
-    .prepare("SELECT token, role, createdAt, expiresAt FROM invites WHERE workspaceId = ? AND expiresAt > ? ORDER BY createdAt DESC")
+    .prepare("SELECT token, email, role, createdAt, expiresAt FROM invites WHERE workspaceId = ? AND expiresAt > ? ORDER BY createdAt DESC")
     .bind(id, Date.now()).all<Invite>();
   return c.json({ invites: results });
 });
@@ -324,14 +381,38 @@ app.get("/api/workspaces/:id/invites", async (c) => {
 app.post("/api/workspaces/:id/invites", async (c) => {
   const id = c.req.param("id");
   await authorize(c, id, "manage");
-  const input = await read(c, v.object({ role: v.picklist(["editor", "commenter", "viewer"], "Choose a role.") }));
+  const input = await read(c, v.object({ role: v.picklist(["editor", "commenter", "viewer"], "Choose a role."), email: v.optional(email) }));
+  const me = c.get("me");
+  if (input.email) {
+    if (!canSendMail(c.env)) throw new HttpError(400, "Email invites are not available here. Copy a link instead.");
+    if (me.isGuest) throw new HttpError(403, "Create an account first. Guests can invite people with a link.");
+    const allowed = (await takeQuota(c.env.DB, `invites:${me.id}`, DAILY.invitesPerPerson)) &&
+      (await takeQuota(c.env.DB, "invites", DAILY.invites)) && (await takeQuota(c.env.DB, "all", DAILY.all));
+    if (!allowed) throw new HttpError(429, "Today's email invites are used up. Copy a link instead.");
+  }
   const now = Date.now();
-  const invite: Invite = { token: randomId(32), role: input.role, createdAt: now, expiresAt: now + INVITE_LIFETIME_MS };
+  const invite: Invite = { token: randomId(32), email: input.email ?? null, role: input.role, createdAt: now, expiresAt: now + INVITE_LIFETIME_MS };
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM invites WHERE workspaceId = ? AND expiresAt < ?").bind(id, now),
-    c.env.DB.prepare("INSERT INTO invites (token, workspaceId, role, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?)")
-      .bind(invite.token, id, invite.role, invite.createdAt, invite.expiresAt),
+    c.env.DB.prepare("INSERT INTO invites (token, workspaceId, email, role, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(invite.token, id, invite.email, invite.role, invite.createdAt, invite.expiresAt),
   ]);
+  if (invite.email) {
+    const workspace = await c.env.DB.prepare("SELECT name FROM workspaces WHERE id = ?").bind(id).first<{ name: string }>();
+    const sent = await sendMail(c.env, {
+      to: invite.email,
+      subject: `${plainName(me.name)} invited you to a Boithok workspace`,
+      lines: [
+        `${plainName(me.name)} invited you to the workspace "${plainName(workspace?.name ?? "")}" on Boithok, a shared place for documents and task boards.`,
+        "The button works once, for 7 days. If you do not know this person, ignore this email.",
+      ],
+      button: { label: "Join the workspace", url: `${new URL(c.req.url).origin}/join/${invite.token}` },
+    });
+    if (!sent) {
+      await c.env.DB.prepare("DELETE FROM invites WHERE token = ?").bind(invite.token).run();
+      throw new HttpError(400, "The email could not be sent. Check the address, or copy a link instead.");
+    }
+  }
   return c.json({ invite }, 201);
 });
 

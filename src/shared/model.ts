@@ -26,6 +26,8 @@ export interface WorkspaceSummary {
 
 export interface Invite {
   token: string;
+  /** Set when the invite was sent by email. Such an invite works once. */
+  email: string | null;
   role: Role;
   createdAt: number;
   expiresAt: number;

@@ -41,6 +41,11 @@ export class AccountGuard extends DurableObject<Env> {
     return "ok";
   }
 
+  /** After a password reset the old wrong guesses no longer matter. */
+  async unlock(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+  }
+
   async alarm(): Promise<void> {
     await this.ctx.storage.deleteAll();
   }
