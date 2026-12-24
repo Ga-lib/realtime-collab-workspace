@@ -32,15 +32,29 @@ Positions are strings made by fractional indexing. Moving a card writes one row 
 
 A comment stores Yjs relative positions, not character offsets, so it stays on its words while others edit around it. The highlight is drawn from the comment and is not part of the document. That is why people who may comment but not edit can still mark text.
 
+## Getting things back
+
+Before an edit, a document checks the age of its newest version. If that is more than ten minutes, it keeps the text as it is at that moment, so there is always a copy from before someone cleared the page. Restoring is an ordinary edit: it merges with what others are typing, and the replaced text is kept as a version first.
+
+Deleted cards stay in storage for seven days, hidden from every client, so Undo also brings back their comments. Deleting a column or a board is final and asks first.
+
 ## Permissions
 
 `src/shared/roles.ts` has the only permission check. The client uses it to hide controls and the server uses it to decide. Membership is read from the database on every request and every new connection. When a role changes, the workspace object updates the sockets that are already open, including those on documents, and closes them if the person was removed.
 
 A cursor message is relayed only if it carries the user ID of its own connection, and names come from the member list. Nobody can write under another name.
 
+## Protection against misuse
+
+- Sign-in, sign-up and demo requests are limited per address. Ten wrong passwords lock an account for ten minutes.
+- A connection that sends more than 150 messages in ten seconds is closed, because every message is sent on to everyone else.
+- A page that grows past its limit closes with its own code. The client then stops and tells the writer, instead of sending the same text again and again.
+- Changing the password or deleting the account asks for the current password, and a new password ends every other session.
+
 ## Known limits
 
-- One document can grow to about 8 MB of edit history, and a workspace to 300 pages and 5,000 cards.
+- One document can grow to about 8 MB of edit history. Versions are kept while it is below 1.5 MB.
+- A workspace holds up to 300 pages and 5,000 cards.
 - Offline work needs the tab to stay open. A reload without a connection does not open the app.
 - There is no email, so there are no email invites and no password reset.
 - Invite tokens are stored as they are, so that owners can copy a link again. Owners can turn a link off at any time.

@@ -15,7 +15,10 @@ A real-time workspace for documents and task boards, like a small Notion and Tre
 - **Live documents.** Several people type in one page and see each other's cursors. Headings, checklists, quotes, code and links, with a `/` menu.
 - **Live boards.** Drag cards with a mouse, a finger or the keyboard. Assign people, due dates and priorities.
 - **Comments and notifications.** Comment on selected text or on a card, reply, resolve and mention people with `@`. A comment stays on its words while the text around it changes.
+- **Version history and undo.** A page keeps a version for every 10 minutes of editing, up to 50. A deleted card comes back with one click, a deleted page waits in the bin.
+- **Templates and export.** Start from a project plan, meeting notes or a week plan. Copy or download any page as Markdown.
 - **Roles.** Owner, editor, commenter and viewer. The server enforces them, and a changed role applies at once to pages that are already open.
+- **Your account.** Change the password, log out other devices or delete the account with everything only you use.
 - **Presence.** See who is online, which page they are on and which card they have open.
 - **Works through bad connections.** Keep writing and moving cards while offline, as long as the tab stays open.
 
@@ -56,8 +59,8 @@ npm start          # http://localhost:8787
 `npm run dev` starts the same app with live reload on port 5173.
 
 ```sh
-npm test           # 21 integration tests
-npm run test:e2e   # 8 browser tests, most with two people (run "npx playwright install chromium" once)
+npm test           # 29 integration tests
+npm run test:e2e   # 16 browser tests, with two people and accessibility checks (run "npx playwright install chromium" once)
 npm run typecheck
 ```
 
