@@ -57,7 +57,7 @@ npm start          # http://localhost:8787
 
 ```sh
 npm test           # 21 integration tests
-npm run test:e2e   # 7 tests with two browsers (run "npx playwright install chromium" once)
+npm run test:e2e   # 8 browser tests, most with two people (run "npx playwright install chromium" once)
 npm run typecheck
 ```
 
