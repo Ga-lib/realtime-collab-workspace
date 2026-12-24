@@ -1,5 +1,5 @@
 name: Live site
-# Runs the two-browser tests against the deployed site.
+# Runs the browser tests against the deployed site, every Monday and on demand.
 on:
   workflow_dispatch:
   schedule:
