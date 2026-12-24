@@ -1,4 +1,5 @@
 import { Extension, type Editor } from "@tiptap/core";
+import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, ySyncPluginKey } from "@tiptap/y-tiptap";
@@ -27,36 +28,45 @@ function binding(state: EditorState) {
 const encode = (position: Y.RelativePosition) => toBase64(Y.encodeRelativePosition(position));
 const decode = (text: string) => Y.decodeRelativePosition(fromBase64(text));
 
+/**
+ * Points at the first selected letter. At the start of a paragraph the usual position means the paragraph itself,
+ * and words typed in front later would become part of the comment.
+ */
+function startOfText(from: number, y: NonNullable<ReturnType<typeof binding>>): Y.RelativePosition | null {
+  const next = Y.createAbsolutePositionFromRelativePosition(absolutePositionToRelativePosition(from + 1, y.type, y.mapping), y.doc);
+  return next?.type instanceof Y.XmlText && next.index > 0 ? Y.createRelativePositionFromTypeIndex(next.type, next.index - 1) : null;
+}
+
 export function anchorForSelection(editor: Editor): Anchor | null {
   const y = binding(editor.state);
   const { from, to, empty } = editor.state.selection;
   if (!y || empty) return null;
   return {
-    from: encode(absolutePositionToRelativePosition(from, y.type, y.mapping)),
+    from: encode(startOfText(from, y) ?? absolutePositionToRelativePosition(from, y.type, y.mapping)),
     to: encode(absolutePositionToRelativePosition(to, y.type, y.mapping)),
   };
 }
 
-function rangeOf(state: EditorState, anchor: Anchor): { from: number; to: number } | null {
-  const y = binding(state);
+function rangeOf(y: ReturnType<typeof binding>, size: number, anchor: Anchor): { from: number; to: number } | null {
   if (!y) return null;
   try {
     const from = relativePositionToAbsolutePosition(y.doc, y.type, decode(anchor.from), y.mapping);
     const to = relativePositionToAbsolutePosition(y.doc, y.type, decode(anchor.to), y.mapping);
-    if (from === null || to === null || from >= to || to > state.doc.content.size) return null;
+    if (from === null || to === null || from >= to || to > size) return null;
     return { from, to };
   } catch {
     return null;
   }
 }
 
-function decorate(state: EditorState, threads: AnchoredThread[], active: string | null): DecorationSet {
+function decorate(before: EditorState, doc: Node, threads: AnchoredThread[], active: string | null): DecorationSet {
+  const y = binding(before);
   const marks = threads.flatMap(({ id, anchor }) => {
-    const range = rangeOf(state, anchor);
+    const range = rangeOf(y, doc.content.size, anchor);
     if (!range) return [];
     return [Decoration.inline(range.from, range.to, { class: id === active ? "noted noted-active" : "noted", "data-thread": id })];
   });
-  return DecorationSet.create(state.doc, marks);
+  return DecorationSet.create(doc, marks);
 }
 
 export function showThreads(editor: Editor, threads: AnchoredThread[], active: string | null) {
@@ -64,7 +74,7 @@ export function showThreads(editor: Editor, threads: AnchoredThread[], active: s
 }
 
 export function scrollToThread(editor: Editor, anchor: Anchor) {
-  const range = rangeOf(editor.state, anchor);
+  const range = rangeOf(binding(editor.state), editor.state.doc.content.size, anchor);
   if (!range) return;
   const { node } = editor.view.domAtPos(range.from);
   (node instanceof Element ? node : node.parentElement)?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -81,12 +91,15 @@ export const CommentAnchors = Extension.create<{ onOpen: (id: string) => void }>
         key,
         state: {
           init: () => ({ threads: [], active: null, decorations: DecorationSet.empty }),
-          apply(tr, value, _old, state) {
+          apply(tr, value, before) {
             const set = tr.getMeta(key) as Pick<AnchorState, "threads" | "active"> | undefined;
             if (!set && !tr.docChanged) return value;
             const { threads, active } = set ?? value;
-            // While others type, moving the old marks is enough and much cheaper than resolving every anchor.
-            const decorations = set ? decorate(state, threads, active) : value.decorations.map(tr.mapping, tr.doc);
+            // Moving the old marks is enough while this person types, and much cheaper than resolving every anchor.
+            // An edit from someone else replaces whole nodes, which would drop the marks inside them.
+            // The sync plugin runs after this one, so its binding has to come from the state before the edit.
+            const fromOthers = Boolean((tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined)?.isChangeOrigin);
+            const decorations = set || fromOthers ? decorate(before, tr.doc, threads, active) : value.decorations.map(tr.mapping, tr.doc);
             return { threads, active, decorations };
           },
         },

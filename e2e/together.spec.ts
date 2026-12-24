@@ -1,4 +1,5 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, type Browser, type Page } from "@playwright/test";
+import { test } from "./test";
 
 /** Opens the demo as one person and joins it as a second person in a separate browser profile. */
 async function twoPeople(browser: Browser, role = "Can edit") {
@@ -104,6 +105,8 @@ test("a mention reaches the other person, and a comment stays attached to its te
   await text(first).getByText("What we want").click({ position: { x: 1, y: 15 } });
   await first.keyboard.press("Home");
   await first.keyboard.type("Things: ");
+  // The new words have to arrive first, or this checks the page from before the edit.
+  await expect(text(second)).toContainText("Things:");
   await expect(second.locator(".noted")).toHaveText("What");
   await first.getByRole("button", { name: "Notifications, 1 unread" }).click();
   await expect(first.getByText("mentioned you")).toBeVisible();
