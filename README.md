@@ -18,9 +18,9 @@ A real-time workspace for documents and task boards, like a small Notion and Tre
 - **Version history and undo.** A page keeps a version for every 10 minutes of editing, up to 50. A deleted card comes back with one click, a deleted page waits in the bin.
 - **Templates and export.** Start from a project plan, meeting notes or a week plan. Copy or download any page as Markdown.
 - **Roles.** Owner, editor, commenter and viewer. The server enforces them, and a changed role applies at once to pages that are already open.
-- **Your account.** Change the password, log out other devices or delete the account with everything only you use.
+- **Your account.** Change the password, log out other devices or delete the account with everything only you use. With a mail service connected, people can also reset a forgotten password and be invited by email.
 - **Presence.** See who is online, which page they are on and which card they have open.
-- **Works through bad connections.** Keep writing and moving cards while offline, as long as the tab stays open.
+- **Works without a connection.** Open a workspace, write pages and move cards offline. Everything is sent when you reconnect, even if you closed the browser in between.
 
 ![A board with three columns](docs/board.png)
 
@@ -59,8 +59,8 @@ npm start          # http://localhost:8787
 `npm run dev` starts the same app with live reload on port 5173.
 
 ```sh
-npm test           # 29 integration tests
-npm run test:e2e   # 16 browser tests, with two people and accessibility checks (run "npx playwright install chromium" once)
+npm test           # 38 integration tests
+npm run test:e2e   # 19 browser tests, with two people and accessibility checks (run "npx playwright install chromium" once)
 npm run typecheck
 ```
 
@@ -71,6 +71,13 @@ It runs on the Cloudflare Workers free plan, with no payment method.
 1. `npx wrangler login`
 2. `npx wrangler d1 create boithok`, then put the printed ID in `wrangler.jsonc`.
 3. `npm run deploy`
+
+To switch on password reset and email invites, add a free [Brevo](https://www.brevo.com) key. No domain is needed, only a sender address that you confirm there.
+
+```sh
+npx wrangler secret put BREVO_API_KEY
+npx wrangler secret put EMAIL_FROM     # the confirmed sender address
+```
 
 The **Deploy** workflow does the same from GitHub if you add the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets.
 
