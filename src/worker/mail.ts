@@ -1,8 +1,7 @@
-/** Set as secrets. Without them the app runs as before and hides everything that needs email. */
-interface MailSettings {
-  BREVO_API_KEY?: string;
-  EMAIL_FROM?: string;
-}
+import { randomId, sha256 } from "./ids";
+
+/** The address of the Gmail script in scripts/. Without it the app runs as before and hides everything that needs email. */
+const scriptUrl = (env: Env): string | undefined => (env as Env & { MAIL_SCRIPT_URL?: string }).MAIL_SCRIPT_URL;
 
 interface Mail {
   to: string;
@@ -12,12 +11,13 @@ interface Mail {
   button: { label: string; url: string };
 }
 
-/** The free plan allows 300 a day. Invites stop earlier, so password resets always have room. */
-export const DAILY = { all: 280, invites: 180, invitesPerPerson: 15, resetsPerPerson: 5 };
+/** Gmail allows a script 100 a day. Invites stop earlier, so password resets always have room. */
+export const DAILY = { all: 90, invites: 60, invitesPerPerson: 15, resetsPerPerson: 5 };
 
-const settings = (env: Env) => env as Env & MailSettings;
+/** Long enough for a slow start of the script. */
+const PICKUP_MS = 60_000;
 
-export const canSendMail = (env: Env): boolean => Boolean(settings(env).BREVO_API_KEY && settings(env).EMAIL_FROM);
+export const canSendMail = (env: Env): boolean => Boolean(scriptUrl(env));
 
 /** Counts one email. Returns false when `who` has used up today's share. */
 export async function takeQuota(db: D1Database, who: string, limit: number): Promise<boolean> {
@@ -41,24 +41,45 @@ export const plainName = (name: string): string => name.replace(/[\p{C}]/gu, "")
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export async function sendMail(env: Env, mail: Mail): Promise<boolean> {
-  const { BREVO_API_KEY, EMAIL_FROM } = settings(env);
-  const { lines, button } = mail;
-  const response = await fetch("https://api.brevo.com/v3/smtp/email", {
-    method: "POST",
-    headers: { "api-key": BREVO_API_KEY!, "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({
-      sender: { name: "Boithok", email: EMAIL_FROM },
-      to: [{ email: mail.to }],
-      subject: mail.subject,
-      textContent: `${lines.join("\n\n")}\n\n${button.label}: ${button.url}\n`,
-      htmlContent: `<!doctype html><html><body style="margin:0;padding:32px 20px;font:16px/1.5 system-ui,sans-serif;color:#17233b">
+function render({ to, subject, lines, button }: Mail) {
+  return {
+    to,
+    subject,
+    text: `${lines.join("\n\n")}\n\n${button.label}: ${button.url}\n`,
+    html: `<!doctype html><html><body style="margin:0;padding:32px 20px;font:16px/1.5 system-ui,sans-serif;color:#17233b">
 <div style="max-width:460px;margin:0 auto"><p style="font-size:20px;font-weight:700;margin:0 0 20px">Boithok</p>
 ${lines.map((l) => `<p style="margin:0 0 16px">${escape(l)}</p>`).join("\n")}
 <p style="margin:24px 0"><a href="${escape(button.url)}" style="display:inline-block;padding:12px 22px;background:#17233b;color:#ffffff;border-radius:6px;text-decoration:none;font-weight:600">${escape(button.label)}</a></p>
 </div></body></html>`,
-    }),
-  });
-  if (!response.ok) console.error("Email was not accepted", response.status, (await response.text()).slice(0, 300));
-  return response.ok;
+  };
+}
+
+/**
+ * Puts the email in the outbox and tells the script its id. The script then fetches it from here,
+ * so it needs no shared password and never sends anything that did not come from this app.
+ */
+export async function sendMail(env: Env, mail: Mail): Promise<boolean> {
+  const id = randomId(40);
+  const idHash = await sha256(id);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM outbox WHERE expiresAt < ?").bind(Date.now()),
+    env.DB.prepare("INSERT INTO outbox (idHash, mail, expiresAt) VALUES (?, ?, ?)").bind(idHash, JSON.stringify(render(mail)), Date.now() + PICKUP_MS),
+  ]);
+  try {
+    const response = await fetch(scriptUrl(env)!, { method: "POST", headers: { "content-type": "text/plain" }, body: id });
+    const text = await response.text();
+    // The script answers 200 with a web page when it fails, so only this exact answer counts.
+    if (text.trim() === '{"sent":true}') return true;
+    console.error("Email was not sent", response.status, text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").slice(0, 300));
+  } catch (error) {
+    console.error("Email script could not be reached", error);
+  }
+  await env.DB.prepare("DELETE FROM outbox WHERE idHash = ?").bind(idHash).run();
+  return false;
+}
+
+/** Hands out a waiting email once. */
+export async function takeMail(db: D1Database, id: string): Promise<unknown> {
+  const row = await db.prepare("DELETE FROM outbox WHERE idHash = ? AND expiresAt > ? RETURNING mail").bind(await sha256(id), Date.now()).first<{ mail: string }>();
+  return row && JSON.parse(row.mail);
 }

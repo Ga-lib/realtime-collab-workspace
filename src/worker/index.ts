@@ -5,7 +5,7 @@ import { can, ROLES, type Action, type Role } from "../shared/roles";
 import { demoContent } from "./demo";
 import { randomId, sha256 } from "./ids";
 import { withLiveUser } from "./live-user";
-import { canSendMail, DAILY, plainName, sendMail, takeQuota } from "./mail";
+import { canSendMail, DAILY, plainName, sendMail, takeMail, takeQuota } from "./mail";
 import { findMember } from "./members";
 import { currentUser, endSession, startSession } from "./session";
 
@@ -98,6 +98,13 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 
 /** Tells the client which optional parts are switched on. */
 app.get("/api/config", (c) => c.json({ email: canSendMail(c.env) }));
+
+/** The Gmail script collects an email here, with an id that only it was given. */
+app.get("/api/outbox/:id", async (c) => {
+  const mail = await takeMail(c.env.DB, c.req.param("id"));
+  if (!mail) throw new HttpError(404, "There is no such email.");
+  return c.json(mail);
+});
 
 // Accounts
 

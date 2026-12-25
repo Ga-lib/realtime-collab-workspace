@@ -1,6 +1,6 @@
 {
   "name": "realtime-collab-workspace",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Boithok: a real-time workspace with live documents, boards, comments and roles",
   "author": "Wakib Jahan Galib",

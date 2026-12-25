@@ -4,30 +4,32 @@ import { plainName } from "../src/worker/mail";
 import { Client, pause, signUp } from "./helpers";
 
 interface Sent {
-  to: { email: string }[];
+  to: string;
   subject: string;
-  textContent: string;
+  text: string;
 }
 
 const secrets = env as unknown as Record<string, string | undefined>;
 let sent: Sent[] = [];
 let accept = true;
+let lastId = "";
 
 beforeEach(() => {
   sent = [];
   accept = true;
-  secrets.BREVO_API_KEY = "test";
-  secrets.EMAIL_FROM = "hello@example.com";
+  secrets.MAIL_SCRIPT_URL = "https://script.example/exec";
+  // Does what scripts/gmail-sender.gs does: takes the id and collects the email.
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
-    sent.push(JSON.parse(init!.body as string) as Sent);
-    return accept ? Response.json({ messageId: "1" }, { status: 201 }) : new Response("no", { status: 400 });
+    lastId = init!.body as string;
+    if (!accept) return new Response("<html>Service invoked too many times</html>");
+    sent.push((await new Client().call("GET", `/api/outbox/${lastId}`)).data as Sent);
+    return new Response('{"sent":true}');
   });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
-  delete secrets.BREVO_API_KEY;
-  delete secrets.EMAIL_FROM;
+  delete secrets.MAIL_SCRIPT_URL;
 });
 
 const emailOf = async (client: Client): Promise<string> => (await client.call("GET", "/api/me")).data.me.email;
@@ -35,7 +37,7 @@ const emailOf = async (client: Client): Promise<string> => (await client.call("G
 async function resetToken(email: string): Promise<string> {
   await new Client().call("POST", "/api/auth/forgot", { email });
   for (let i = 0; i < 40 && sent.length === 0; i++) await pause(25);
-  return sent.at(-1)!.textContent.match(/\/reset#(\w+)/)![1]!;
+  return sent.at(-1)!.text.match(/\/reset#(\w+)/)![1]!;
 }
 
 describe("password reset", () => {
@@ -43,7 +45,7 @@ describe("password reset", () => {
     const { client } = await signUp("Owner");
     const email = await emailOf(client);
     const token = await resetToken(email);
-    expect(sent[0]!.to).toEqual([{ email }]);
+    expect(sent[0]!.to).toBe(email);
 
     const fresh = new Client();
     expect((await fresh.call("POST", "/api/auth/reset", { token, password: "short" })).status).toBe(400);
@@ -88,7 +90,7 @@ describe("email invites", () => {
     const { client, workspaceId } = await signUp("Owner");
     const made = await client.call("POST", `/api/workspaces/${workspaceId}/invites`, { role: "editor", email: "Friend@Example.com" });
     expect(made.data.invite.email).toBe("friend@example.com");
-    const token = sent[0]!.textContent.match(/\/join\/(\w+)/)![1]!;
+    const token = sent[0]!.text.match(/\/join\/(\w+)/)![1]!;
     expect((await new Client().call("POST", `/api/invites/${token}/accept`, { name: "Friend" })).status).toBe(200);
     expect((await new Client().call("POST", `/api/invites/${token}/accept`, { name: "Second" })).status).toBe(404);
   });
@@ -116,8 +118,25 @@ describe("email invites", () => {
   });
 });
 
-it("hides email features when no key is set", async () => {
-  delete secrets.BREVO_API_KEY;
+describe("the outbox", () => {
+  it("hands out an email once, and only for its own id", async () => {
+    const { client } = await signUp("Owner");
+    await resetToken(await emailOf(client));
+    expect((await new Client().call("GET", `/api/outbox/${lastId}`)).status).toBe(404);
+    expect((await new Client().call("GET", `/api/outbox/${"a".repeat(40)}`)).status).toBe(404);
+  });
+
+  it("keeps nothing after a failure", async () => {
+    accept = false;
+    const { client, workspaceId } = await signUp("Owner");
+    await client.call("POST", `/api/workspaces/${workspaceId}/invites`, { role: "viewer", email: "x@example.com" });
+    expect((await new Client().call("GET", `/api/outbox/${lastId}`)).status).toBe(404);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM outbox").first<{ n: number }>())!.n).toBe(0);
+  });
+});
+
+it("hides email features when no script is set", async () => {
+  delete secrets.MAIL_SCRIPT_URL;
   const client = new Client();
   expect((await client.call("GET", "/api/config")).data).toEqual({ email: false });
   expect((await client.call("POST", "/api/auth/forgot", { email: "a@example.com" })).status).toBe(400);

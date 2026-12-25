@@ -54,6 +54,7 @@ A cursor message is relayed only if it carries the user ID of its own connection
 
 - Sign-in, sign-up and demo requests are limited per address. Ten wrong passwords lock an account for ten minutes.
 - A reset link works once and for one hour. Only a hash of it is stored, and the token follows the # in the link, so it stays out of server logs. The answer is the same whether or not the address has an account.
+- Emails go out through a Google script that runs in the owner's Gmail account. The app gives the script only a random id. The script then collects the email from the app, which hands it out once and within a minute. So the script holds no password, and a stranger who finds its address cannot send anything with it.
 - Email has daily limits per person and in total, and invites stop first so that resets still go out. Names lose dots and slashes in emails, so nobody can use an invite to send a link to strangers. Guests cannot send email.
 - A connection that sends more than 150 messages in ten seconds is closed, because every message is sent on to everyone else.
 - A page that grows past its limit closes with its own code. The client then stops and tells the writer, instead of sending the same text again and again.
@@ -64,5 +65,5 @@ A cursor message is relayed only if it carries the user ID of its own connection
 - One document can grow to about 8 MB of edit history. Versions are kept while it is below 1.5 MB.
 - A workspace holds up to 300 pages and 5,000 cards.
 - Offline, only pages that were opened before on the device have their text. Making a board or using a template needs a connection.
-- Without a mail service there are no email invites and no password reset. The app hides both.
+- Without the Gmail script there are no email invites and no password reset. The app hides both.
 - Invite tokens are stored as they are, so that owners can copy a link again. Owners can turn a link off at any time.
